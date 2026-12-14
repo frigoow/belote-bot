@@ -152,3 +152,10 @@ Training logs and binary checkpoints live in gitignored `runs/` and `checkpoints
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE) (including the attribution requirements in [NOTICE](NOTICE)).
+
+## Related CardBot Projects
+
+- **[cardbot-framework](https://github.com/frigoow/cardbot-framework)** — shared game-independent C++ / PyTorch framework and `:platform` KMP UI module
+- **[manil-bot](https://github.com/frigoow/manil-bot)** — Manille bots and cross-platform Android/desktop app
+- **Contract Bridge (`ghcr.io/frigoow/cardbot-brill`, `ghcr.io/frigoow/cardbot-rl`)** — CPU-only Seat Robot API Docker images for [Brill Bridge Challenge](https://brillchallenge.snippen.dk/)
+
