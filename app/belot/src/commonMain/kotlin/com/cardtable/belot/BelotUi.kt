@@ -103,9 +103,6 @@ import com.cardtable.platform.ProfileDialog
 import com.cardtable.platform.ReactionBubble
 import com.cardtable.platform.ScoreBox
 import com.cardtable.platform.SpeechBubble
-import com.cardtable.platform.StatCell
-import com.cardtable.platform.StatLine
-import com.cardtable.platform.StatSection
 import com.cardtable.platform.Suit
 import com.cardtable.platform.TableDecor
 import com.cardtable.platform.Tail
@@ -146,7 +143,7 @@ fun BelotRoot(platform: BelotPlatform, onController: (BelotController) -> Unit =
                         onStartGame = { match -> controller.start(match) },
                     )
                     controller.inGame -> GameScene(controller)
-                    screen == "stats" -> StatsScreen(controller) { screen = "lobby" }
+                    screen == "stats" -> BelotStatsScreen(controller) { screen = "lobby" }
                     else -> Lobby(controller) { screen = "stats" }
                 }
             }
@@ -191,7 +188,7 @@ private fun Lobby(c: BelotController, openStats: () -> Unit) {
                 sub = tr("Cards, bidding, ruffing, declarations & practice deal", "Карти, обявяване, цакане, комбинации и упражнение"),
             ) { c.openTutorial() }
             Spacer(Modifier.height(10.dp))
-            StatsSummary(c, openStats)
+            BelotStatsSummary(c, openStats)
             Spacer(Modifier.height(10.dp))
             Settings(c)
         }
@@ -276,79 +273,6 @@ private fun SwitchRow(title: String, sub: String, on: Boolean, set: (Boolean) ->
         Text(sub, color = InkDim, fontSize = 11.sp)
     }
     Switch(checked = on, onCheckedChange = set)
-}
-
-@Composable
-private fun StatsSummary(c: BelotController, open: () -> Unit) = Surface(
-    modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp).clickable(onClick = open), color = Panel,
-    shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color.White.copy(alpha = .12f)),
-) {
-    val s = c.stats
-    Column(Modifier.padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("YOUR RECORD", "ВАШИТЕ РЕЗУЛТАТИ"), color = InkDim, fontSize = 10.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-            Text(tr("All statistics ›", "Цялата статистика ›"), color = GoldBright, fontSize = 11.sp)
-        }
-        if (s["hands"] == 0) {
-            Text(tr("No deals played yet.", "Още няма изиграни раздавки."), color = Ink, fontSize = 13.sp)
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                StatCell(tr("Games", "Игри"), "${s["matches_won"]}–${s["matches_lost"]}")
-                StatCell(tr("Deals won", "Спечелени"), s.rate("hands_won", "hands"))
-                StatCell(tr("Contracts made", "Изкарани игри"), s.rate("contracts_us_made", "contracts_us"))
-                StatCell(tr("Pts / deal", "Т. / раздавка"), s.avg("score_for", "hands"))
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatsScreen(c: BelotController, back: () -> Unit) {
-    val s = c.stats
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("‹ Back", "‹ Назад"), color = GoldBright, fontSize = 15.sp, modifier = Modifier.clickable(onClick = back).padding(8.dp))
-            Spacer(Modifier.weight(1f))
-            Text(c.profileName.uppercase(), color = GoldBright, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-        }
-        if (s["hands"] == 0) {
-            Spacer(Modifier.height(40.dp)); Text(tr("No deals played yet.", "Още няма изиграни раздавки."), color = Ink); return@Column
-        }
-        StatSection(tr("Games", "Игри")) {
-            StatLine(tr("Games to 151 won – lost", "Игри до 151 спечелени – загубени"), "${s["matches_won"]} – ${s["matches_lost"]}", s.rate("matches_won", "matches"))
-            StatLine(tr("Single deals won – lost", "Единични раздавки спечелени – загубени"), "${s["games_won"]} – ${s["games_lost"]}", s.rate("games_won", "games"))
-            StatLine(tr("Best winning margin", "Най-голяма разлика"), "${s["best_match_margin"]}")
-            StatLine(tr("Games won in a row (best)", "Поредни победи (рекорд)"), "${s["match_streak"]} (${s["best_match_streak"]})")
-        }
-        StatSection(tr("Deals", "Раздавки")) {
-            StatLine(tr("Deals played", "Изиграни раздавки"), "${s["hands"]}")
-            StatLine(tr("Won – lost", "Спечелени – загубени"), "${s["hands_won"]} – ${s["hands_lost"]}", s.rate("hands_won", "hands"))
-            StatLine(tr("Deals won in a row (best)", "Поредни спечелени (рекорд)"), "${s["hand_streak"]} (${s["best_hand_streak"]})")
-            StatLine(tr("Game points per deal (us – them)", "Точки на раздавка (ние – вие)"), "${s.avg("score_for", "hands")} – ${s.avg("score_against", "hands")}")
-            StatLine(tr("Capots (for – against)", "Капо (за – срещу)"), "${s["capots_for"]} – ${s["capots_against"]}")
-        }
-        StatSection(tr("Contracts", "Игри")) {
-            StatLine(tr("Your team played the contract", "Вашият отбор игра"), "${s["contracts_us"]}", s.rate("contracts_us_made", "contracts_us"))
-            StatLine(tr("  …you bid it", "  …вие обявихте"), "${s["contracts_mine"]}", s.rate("contracts_mine_made", "contracts_mine"))
-            StatLine(tr("Opponents' contracts you set", "Вкарани игри на противниците"), "${s["contracts_them_set"]} / ${s["contracts_them"]}", s.rate("contracts_them_set", "contracts_them"))
-            StatLine(tr("Doubled deals won", "Спечелени с контра"), "${s["doubled_won"]} / ${s["doubled_hands"]}", s.rate("doubled_won", "doubled_hands"))
-        }
-        StatSection(tr("Other", "Други")) {
-            StatLine(tr("Your declarations that scored", "Ваши обявени комбинации"), "${s["declarations_mine"]}", "${s["declaration_points_mine"]} " + tr("pts", "т."))
-            StatLine(tr("Hints used", "Използвани подсказки"), "${s["hints_used"]}")
-        }
-        if (s.history.isNotEmpty()) StatSection(tr("Last results", "Последни резултати")) {
-            s.history.takeLast(12).reversed().forEach { h ->
-                val us = (h["us"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
-                val them = (h["them"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0
-                val match = (h["mode"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "match"
-                StatLine(if (match) tr("Game to 151", "Игра до 151") else tr("Single deal", "Една раздавка"), "$us – $them",
-                    if (us > them) tr("won", "победа") else if (us < them) tr("lost", "загуба") else tr("tied", "равно"))
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-    }
 }
 
 // ----------------------------------------------------------------- game ----

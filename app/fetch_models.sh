@@ -12,5 +12,19 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 gh release download "$TAG" --repo frigoow/belote-bot --pattern belot-app-models.zip --dir "$TMP"
 mkdir -p "$DEST"
-unzip -o -q "$TMP/belot-app-models.zip" -d "$DEST"
+ZIP="$TMP/belot-app-models.zip"
+if command -v unzip >/dev/null 2>&1; then
+    unzip -o -q "$ZIP" -d "$DEST"
+elif command -v powershell.exe >/dev/null 2>&1; then
+    ZIP_WIN="$ZIP"; DEST_WIN="$DEST"
+    if command -v cygpath >/dev/null 2>&1; then
+        ZIP_WIN="$(cygpath -w "$ZIP")"
+        DEST_WIN="$(cygpath -w "$DEST")"
+    fi
+    powershell.exe -NoProfile -Command "Expand-Archive -Force -Path '$ZIP_WIN' -DestinationPath '$DEST_WIN'"
+elif command -v python3 >/dev/null 2>&1; then
+    python3 -m zipfile -e "$ZIP" "$DEST"
+else
+    tar -xf "$ZIP" -C "$DEST"
+fi
 echo "Models in app/$DEST:"; ls -1 "$DEST"

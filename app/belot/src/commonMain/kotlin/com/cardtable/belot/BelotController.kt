@@ -56,6 +56,7 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
     private var saves = SaveStore(storage, profileStore.activeId)
     private var statsStore = newStatsStore(profileStore.activeId)
     private fun newStatsStore(id: String) = StatsStore(storage, id, platform.epochMillis)
+    private var recentDealsStore = RecentDealsStore(storage, profileStore.activeId)
 
     private val worker = Worker()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -110,6 +111,7 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
 
     // ---- profile and settings ---------------------------------------------------
     var stats by mutableStateOf(statsStore.load()); private set
+    var recentDeals by mutableStateOf(recentDealsStore.load()); private set
     var profiles by mutableStateOf(profileStore.profiles); private set
     var profileName by mutableStateOf(profileStore.active.name); private set
     var activeProfileId by mutableStateOf(profileStore.activeId); private set
@@ -134,14 +136,26 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
     private fun reloadProfile() {
         saves = SaveStore(storage, profileStore.activeId)
         statsStore = newStatsStore(profileStore.activeId)
-        stats = statsStore.load(); savedGame = saveSummary()
+        recentDealsStore = RecentDealsStore(storage, profileStore.activeId)
+        stats = statsStore.load(); recentDeals = recentDealsStore.load(); savedGame = saveSummary()
         profiles = profileStore.profiles; profileName = profileStore.active.name
         activeProfileId = profileStore.activeId
     }
     fun selectProfile(id: String) { lobby(); profileStore.select(id); reloadProfile() }
     fun createProfile(name: String) { lobby(); profileStore.create(name); reloadProfile() }
     fun renameProfile(id: String, name: String) { profileStore.rename(id, name); reloadProfile() }
-    fun deleteProfile(id: String) { lobby(); profileStore.delete(id); reloadProfile() }
+    fun deleteProfile(id: String) {
+        lobby()
+        storage.delete(RecentDealsStore.fileName(id))
+        profileStore.delete(id)
+        reloadProfile()
+    }
+    fun resetStats() {
+        storage.delete("stats_${profileStore.activeId}.json")
+        recentDealsStore.clear()
+        stats = statsStore.load()
+        recentDeals = emptyList()
+    }
     fun setFourColorDeck(on: Boolean) { profileStore.setFourColor(on); fourColor = on }
     fun chooseTheme(id: String) { profileStore.setTheme(id); theme = themeById(id) }
     fun enableAnimations(on: Boolean) { profileStore.setAnimations(on); animations = on }
@@ -223,6 +237,7 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
     }
 
     private fun clearTable() {
+        recordedDeal = -1
         view = null; shown = 0; hand = emptyList(); handCounts = List(4) { 0 }
         trickCards = emptyList(); trickSeats = emptyList(); collectTo = -1
         lastTrickCards = emptyList(); lastTrickSeats = emptyList(); lastTrickWinner = -1
@@ -652,22 +667,11 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
         }
         if (r == null || recordedDeal == v.dealNo * 2 + (if (v.match) 1 else 0)) return
         recordedDeal = v.dealNo * 2 + (if (v.match) 1 else 0)
+        stats = statsStore.update { c -> recordDealStats(c, v, level) }
+        buildDealRecord(v, level)?.let { rec -> recentDeals = recentDealsStore.append(rec) }
         if (v.contract > 0) {
             val us = r.points[0]; val them = r.points[1]
             if (us > them) cheers++
-            val ourContract = teamOf(v.contractSeat) == 0
-            stats = statsStore.update { c ->
-                c.add("hands"); if (us > them) c.add("hands_won"); if (us < them) c.add("hands_lost")
-                c.add("score_for", us); c.add("score_against", them)
-                c.add("points_for", r.raw[0]); c.add("points_against", r.raw[1])
-                if (ourContract) { c.add("contracts_us"); if (us > 0) c.add("contracts_us_made") }
-                else { c.add("contracts_them"); if (them == 0) c.add("contracts_them_set") }
-                if (v.contractSeat == HUMAN) { c.add("contracts_mine"); if (us > 0) c.add("contracts_mine_made") }
-                if (r.capot) { if (us > them) c.add("capots_for") else c.add("capots_against") }
-                r.declared.filter { it.seat == HUMAN && it.scored == 1 }.forEach { c.add("declarations_mine"); c.add("declaration_points_mine", declarationValue(it.type)) }
-                c.streak("hand_streak", "best_hand_streak", us > them)
-                if (v.doubling > 0) { c.add("doubled_hands"); if (us > them) c.add("doubled_won") }
-            }
             // reactions to the deal
             for (seat in 1..3) {
                 val mine = teamOf(seat) == 0
@@ -681,8 +685,10 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
             }
         }
         if (v.phase == Phase.GAME_OVER) {
-            stats = if (v.match) statsStore.recordResult(true, v.score[0], v.score[1])
-                    else statsStore.recordResult(false, r.points[0], r.points[1])
+            val finalUs = if (v.match) v.score[0] else r.points[0]
+            val finalThem = if (v.match) v.score[1] else r.points[1]
+            statsStore.recordResult(v.match, finalUs, finalThem)
+            stats = statsStore.update { c -> recordMatchLevelStats(c, v.match, finalUs, finalThem, level) }
             saves.clear(); savedGame = null
         } else persist()
     }
