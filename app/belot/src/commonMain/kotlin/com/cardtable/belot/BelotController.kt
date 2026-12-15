@@ -66,6 +66,7 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
 
     // ---- what the screen shows ------------------------------------------------
     var inGame by mutableStateOf(false); private set
+    var inTutorial by mutableStateOf(false); private set
     /** The engine's view of seat 0, as far as the screen has caught up with it. */
     var view by mutableStateOf<BelotView?>(null); private set
     /** Log entries of [view] already on screen. */
@@ -82,6 +83,8 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
     var lastTrickWinner by mutableStateOf(-1); private set
     var bubbles by mutableStateOf<Map<Int, List<Bubble>>>(emptyMap()); private set
     var reactions by mutableStateOf<Map<Int, String>>(emptyMap()); private set
+    /** Increments on team celebrations (Belot declaration, winning a deal) to trigger the table toast animation. */
+    var cheers by mutableStateOf(0); private set
     var message by mutableStateOf(""); private set
     /** What the player may do now (empty: not their turn, or the screen is still catching up). */
     var legal by mutableStateOf<List<Int>>(emptyList()); private set
@@ -173,7 +176,11 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
     fun seatName(seat: Int) = if (seat == HUMAN) tr("You", "Вие") else displayName(botNames[seat - 1])
 
     // ---- starting, resuming, leaving ----------------------------------------------
+    fun openTutorial() { inTutorial = true }
+    fun closeTutorial() { inTutorial = false }
+
     fun start(match: Boolean) {
+        inTutorial = false
         stop()
         saves.clear()
         botNames = AppConfig.botNames.shuffled().take(3)
@@ -192,6 +199,7 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
             message = tr("The saved game could not be restored.", "Записаната игра не можа да бъде възстановена.")
             return false
         }
+        inTutorial = false
         stop()
         j.optArray("names")?.let { a -> if (a.size == 3) botNames = List(3) { a[it].jsonPrimitive.content } }
         begin(g, fresh = false)
@@ -446,7 +454,10 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
                 if (inTrick == 0) { trickCards = emptyList(); trickSeats = emptyList() }
                 trickCards = trickCards + e.card; trickSeats = trickSeats + e.seat
                 refreshTableUpTo(v, index + 1)
-                if (e.belot) message = "${seatName(e.seat)}: ${declarationName(1)}!"
+                if (e.belot) {
+                    message = "${seatName(e.seat)}: ${declarationName(1)}!"
+                    if (teamOf(e.seat) == 0) cheers++
+                }
                 if (inTrick == 3) {
                     val trick = before / 4
                     val winner = v.winners.getOrElse(trick) { -1 }
@@ -643,6 +654,7 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
         recordedDeal = v.dealNo * 2 + (if (v.match) 1 else 0)
         if (v.contract > 0) {
             val us = r.points[0]; val them = r.points[1]
+            if (us > them) cheers++
             val ourContract = teamOf(v.contractSeat) == 0
             stats = statsStore.update { c ->
                 c.add("hands"); if (us > them) c.add("hands_won"); if (us < them) c.add("hands_lost")

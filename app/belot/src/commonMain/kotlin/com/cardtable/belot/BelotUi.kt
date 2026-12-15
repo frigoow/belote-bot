@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
+import com.cardtable.platform.AnimatedReactionBubble
+import com.cardtable.platform.BubbleColumn
 import com.cardtable.platform.CardBack
 import com.cardtable.platform.CardFace
 import com.cardtable.platform.Chip
@@ -138,6 +140,11 @@ fun BelotRoot(platform: BelotPlatform, onController: (BelotController) -> Unit =
             var screen by remember { mutableStateOf("lobby") }
             Box(Modifier.fillMaxSize().tableBackdrop().systemBarsPadding()) {
                 when {
+                    controller.inTutorial -> TutorialScreen(
+                        c = controller,
+                        onClose = controller::closeTutorial,
+                        onStartGame = { match -> controller.start(match) },
+                    )
                     controller.inGame -> GameScene(controller)
                     screen == "stats" -> StatsScreen(controller) { screen = "lobby" }
                     else -> Lobby(controller) { screen = "stats" }
@@ -176,6 +183,13 @@ private fun Lobby(c: BelotController, openStats: () -> Unit) {
                 ModeButton(tr("Single deal", "Една раздавка"), tr("One deal on its own", "Само една раздавка"), Modifier.weight(1f)) { c.start(false) }
                 ModeButton(tr("Game to 151", "Игра до 151"), tr("Keep score across deals", "Резултат през раздавките"), Modifier.weight(1f)) { c.start(true) }
             }
+            Spacer(Modifier.height(10.dp))
+            LobbyCard(
+                step = "?",
+                title = tr("NEW TO BELOT?", "НОВИ В БЕЛОТА?"),
+                name = tr("Interactive tutorial", "Интерактивен урок"),
+                sub = tr("Cards, bidding, ruffing, declarations & practice deal", "Карти, обявяване, цакане, комбинации и упражнение"),
+            ) { c.openTutorial() }
             Spacer(Modifier.height(10.dp))
             StatsSummary(c, openStats)
             Spacer(Modifier.height(10.dp))
@@ -558,6 +572,7 @@ private fun GameMenu(c: BelotController, restart: () -> Unit) {
             DropdownMenuItem(text = { Text(if (c.smileys) tr("Smileys: on", "Емотикони: вкл.") else tr("Smileys: off", "Емотикони: изкл.")) },
                 onClick = { c.enableSmileys(!c.smileys) })
             DropdownMenuItem(text = { Text(if (c.english) "Език: български" else "Language: English") }, onClick = { c.chooseEnglish(!c.english) })
+            DropdownMenuItem(text = { Text(tr("Interactive tutorial", "Интерактивен урок")) }, onClick = { open = false; c.openTutorial() })
             DropdownMenuItem(text = { Text(tr("Restart", "Отначало")) }, onClick = { open = false; restart() })
             DropdownMenuItem(text = { Text(tr("Back to the lobby", "Към началото")) }, onClick = { open = false; c.lobby() })
         }
@@ -665,22 +680,24 @@ private fun Table(c: BelotController, v: BelotView, sizes: Sizes, modifier: Modi
         val style = LocalAppTheme.current.style
         val cafe = style == "cafe"
         val mehana = style == "mehana"
-        if (cafe) TableDecor(0)
-        if (mehana) MehanaDecor(0)
+        if (cafe) TableDecor(c.cheers)
+        if (mehana) MehanaDecor(c.cheers)
         val myBubbleX = if (cafe || mehana) 68.dp else 10.dp
         val seatH = if (sizes.compactSeats) 52.dp else 34.dp + 14.dp + sizes.seatCardW * 1.45f + 8.dp
         val seatW = if (sizes.compactSeats) 64.dp else 60.dp
-        Seat(c, v, 2, Modifier.align(Alignment.TopCenter).offset(y = 4.dp), horizontal = true, sizes = sizes)
-        Seat(c, v, seatOn(Side.LEFT, c.clockwise), Modifier.align(Alignment.CenterStart).offset(x = 4.dp), horizontal = false, sizes = sizes)
-        Seat(c, v, seatOn(Side.RIGHT, c.clockwise), Modifier.align(Alignment.CenterEnd).offset(x = (-4).dp), horizontal = false, sizes = sizes)
+        fun seatZ(s: Int) = if (c.reactions[s] != null || !c.bubbles[s].isNullOrEmpty()) 2f else 0f
+        Seat(c, v, 2, Modifier.align(Alignment.TopCenter).offset(y = 4.dp).zIndex(seatZ(2)), horizontal = true, sizes = sizes)
+        val leftSeat = seatOn(Side.LEFT, c.clockwise)
+        val rightSeat = seatOn(Side.RIGHT, c.clockwise)
+        Seat(c, v, leftSeat, Modifier.align(Alignment.CenterStart).offset(x = 4.dp).zIndex(seatZ(leftSeat)), horizontal = false, sizes = sizes)
+        Seat(c, v, rightSeat, Modifier.align(Alignment.CenterEnd).offset(x = (-4).dp).zIndex(seatZ(rightSeat)), horizontal = false, sizes = sizes)
         val asked = c.asking == Phase.BID || c.pendingBelotCard != null || (c.asking == Phase.DECLARE && (c.declareMode == DeclareMode.PROMPT || c.manualDeclareOpen))
         if (v.dealer == HUMAN && !asked) {
             DealerPill(Modifier.align(Alignment.BottomEnd).offset(x = if (cafe || mehana) (-84).dp else (-10).dp, y = (-10).dp))
         }
         // the player's own words: bottom left of the table
-        Column(Modifier.align(Alignment.BottomStart).offset(x = myBubbleX, y = (-10).dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            val mine = c.reactions[HUMAN]
-            AnimatedVisibility(visible = mine != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) { ReactionBubble(mine ?: "") }
+        BubbleColumn(Modifier.align(Alignment.BottomStart).offset(x = myBubbleX, y = (-10).dp).zIndex(2f)) {
+            AnimatedReactionBubble(c.reactions[HUMAN])
             // hidden while the player is asked something: the prompt sits there
             if (!asked) c.bubbles[HUMAN].orEmpty().forEachIndexed { i, b -> SpeechBubble(b.text, bubbleColor(c, b), if (i == c.bubbles[HUMAN]!!.lastIndex) Tail.BottomStart else null) }
         }
@@ -696,7 +713,7 @@ private fun Table(c: BelotController, v: BelotView, sizes: Sizes, modifier: Modi
         }
         // the auction and the declarations: at the bottom of the table, below the side seats
         // (the player's own spot in the trick is empty while they are asked)
-        Box(Modifier.align(Alignment.BottomCenter).offset(y = (-6).dp).widthIn(max = maxWidth - 16.dp)) { TablePrompt(c, v) }
+        Box(Modifier.align(Alignment.BottomCenter).offset(y = (-6).dp).widthIn(max = maxWidth - 16.dp).zIndex(3f)) { TablePrompt(c, v) }
     }
 }
 
@@ -728,8 +745,8 @@ private fun Seat(c: BelotController, v: BelotView, seat: Int, modifier: Modifier
                 else -> Triple(Modifier.align(Alignment.CenterEnd).offset(x = 10.dp), Tail.Start, Alignment.CenterStart)
             }
             Box(anchor.size(0.dp).wrapContentSize(grow, unbounded = true)) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = if (tail == Tail.BottomEnd) Alignment.End else Alignment.Start) {
-                    AnimatedVisibility(visible = reaction != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) { ReactionBubble(reaction ?: "") }
+                BubbleColumn(horizontalAlignment = if (tail == Tail.BottomEnd) Alignment.End else Alignment.Start) {
+                    AnimatedReactionBubble(reaction)
                     said.forEachIndexed { i, b -> SpeechBubble(b.text, bubbleColor(c, b), if (tail == Tail.Start || i == said.lastIndex) tail else null) }
                 }
             }

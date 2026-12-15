@@ -21,9 +21,11 @@ android {
         applicationId = "com.cardtable.belot"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.0.0"
-        ndk { abiFilters += "arm64-v8a" }
+        versionCode = 8
+        versionName = "1.1.0"
+        val abis = (providers.gradleProperty("belot.abi").orNull ?: "arm64-v8a")
+            .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        ndk { abiFilters += abis }
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DBELOT_JNI=ON", "-DBELOT_TESTS=OFF")
