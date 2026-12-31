@@ -34,6 +34,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.math.exp
 import kotlin.random.Random
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 /** A speech bubble at a seat: what was said, and whether it is a bid that raises the stakes. */
@@ -244,6 +245,11 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
         bubbles = emptyMap(); reactions = emptyMap(); legal = emptyList(); asking = null; forced = false; dealOver = false
         manualDeclareOpen = false; belotArmed = false; pendingBelotCard = null; queuedPlayCard = null
         hints = emptyMap(); hintPick = null; thinkingHint = false
+        turnHint = null; turnHintPhase = null; turnHintCounted = false
+        lastResolvedHint = null; lastResolvedHintPhase = null
+        turnHintWaitMs = 0L; turnHintWaitStart = null; lastThinkMs = -1L
+        dealHangingBefore = 0; dealHintFollowed = false; dealHintOverridden = false
+        dealThinkCs = 0; dealThinkCount = 0
     }
 
     private fun begin(g: BelotGame, fresh: Boolean) {
@@ -271,6 +277,19 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
     private var pendingNext: CompletableDeferred<Unit>? = null
     /** The five cards held during the auction (the last three come after it). */
     private var hand5: List<Int>? = null
+    private var turnHint: Hint? = null
+    private var turnHintPhase: Phase? = null
+    private var turnHintCounted = false
+    private var lastResolvedHint: Hint? = null
+    private var lastResolvedHintPhase: Phase? = null
+    private var dealHangingBefore = 0
+    private var dealHintFollowed = false
+    private var dealHintOverridden = false
+    private var turnHintWaitMs = 0L
+    private var turnHintWaitStart: TimeMark? = null
+    private var lastThinkMs = -1L
+    private var dealThinkCs = 0
+    private var dealThinkCount = 0
 
     private suspend fun direct() {
         while (true) {
@@ -278,6 +297,7 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
             val v = BelotView.parse(g.viewJson(HUMAN))
             if (v.dealNo != view?.dealNo) newDeal(v)
             view = v
+            if (v.phase == Phase.BID || v.phase == Phase.PLAY) dealHangingBefore = v.hanging
             if (v.phase == Phase.BID && hand5 == null) hand5 = v.hand
             while (shown < v.log.size) {
                 present(v, shown)
@@ -319,9 +339,37 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
                                              else tr("Declare your combinations?", "Обявявате ли комбинациите си?")
                             else -> tr("Your turn.", "Ваш ред.")
                         }
+                        val decisionPhase = v.phase
+                        val legalCount = v.legal.size
+                        val trickIndex = v.winners.size
+                        val nonForcedDecision = (decisionPhase == Phase.BID || decisionPhase == Phase.PLAY) && legalCount > 1
                         val action = ask(v.phase, v.legal, forcedMove = false)
                         chosenByHuman = if (action >= ACTION_PLAY_NO_BELOT) action - ACTION_PLAY_NO_BELOT else action
-                        if (!g.apply(HUMAN, action)) { chosenByHuman = null; message = tr("That is not allowed now.", "Това не е позволено сега.") }
+                        if (!g.apply(HUMAN, action)) {
+                            chosenByHuman = null; message = tr("That is not allowed now.", "Това не е позволено сега.")
+                        } else if (decisionPhase == Phase.BID || decisionPhase == Phase.PLAY) {
+                            val elapsedMs = lastThinkMs
+                            val resolvedHint = lastResolvedHint
+                            val resolvedPhase = lastResolvedHintPhase
+                            stats = statsStore.update { c ->
+                                recordThinkTime(c, decisionPhase, legalCount, trickIndex, elapsedMs)
+                                if (nonForcedDecision) {
+                                    recordHumanDecision(c, decisionPhase)
+                                    if (resolvedHint != null && resolvedPhase == decisionPhase) {
+                                        recordHintDecision(c, decisionPhase, resolvedHint, action)
+                                    }
+                                }
+                            }
+                            if (nonForcedDecision && elapsedMs in 0L..MAX_THINK_MS) {
+                                dealThinkCs += ((elapsedMs + 5L) / 10L).toInt()
+                                dealThinkCount++
+                            }
+                            if (nonForcedDecision && resolvedHint != null && resolvedPhase == decisionPhase) {
+                                val normalized = if (action >= ACTION_PLAY_NO_BELOT) action - ACTION_PLAY_NO_BELOT else action
+                                if (normalized == resolvedHint.pick) dealHintFollowed = true
+                                else dealHintOverridden = true
+                            }
+                        }
                         persist()
                     }
                 }
@@ -340,13 +388,22 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
     /** Waits for the player's choice among [options]. */
     private suspend fun ask(phase: Phase, options: List<Int>, forcedMove: Boolean): Int {
         legal = options; asking = phase; forced = forcedMove
+        lastResolvedHint = null; lastResolvedHintPhase = null
+        turnHintWaitMs = 0L; turnHintWaitStart = null; lastThinkMs = -1L
+        val turnStart = TimeSource.Monotonic.markNow()
         val wait = CompletableDeferred<Int>(); pendingHuman = wait
         try {
-            return wait.await()
+            val chosen = wait.await()
+            val pendingWait = turnHintWaitStart?.elapsedNow()?.inWholeMilliseconds ?: 0L
+            lastThinkMs = (turnStart.elapsedNow().inWholeMilliseconds - turnHintWaitMs - pendingWait).coerceAtLeast(0L)
+            lastResolvedHint = turnHint; lastResolvedHintPhase = turnHintPhase
+            return chosen
         } finally {
             pendingHuman = null; legal = emptyList(); asking = null; forced = false
             manualDeclareOpen = false; belotArmed = false; pendingBelotCard = null
             hints = emptyMap(); hintPick = null
+            turnHint = null; turnHintPhase = null; turnHintCounted = false
+            turnHintWaitMs = 0L; turnHintWaitStart = null
         }
     }
 
@@ -362,6 +419,11 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
         message = if (e is LogEntry.Bid) tr("Only Pass is possible.", "Възможно е само Пас.")
                   else tr("Your turn: only one card can be played.", "Ваш ред: може да се изиграе само една карта.")
         ask(if (e is LogEntry.Bid) Phase.BID else Phase.PLAY, listOf(action), forcedMove = true)
+        if (e is LogEntry.Played) {
+            val trickIdx = v.log.subList(0, index).count { it is LogEntry.Played } / 4
+            val elapsedMs = lastThinkMs
+            stats = statsStore.update { c -> recordThinkTime(c, Phase.PLAY, legalCount = 1, trickIndex = trickIdx, elapsedMs = elapsedMs) }
+        }
     }
 
     /** The bot's decision on a copy, on the worker (present() paces when it appears). */
@@ -383,6 +445,9 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
 
     private fun newDeal(v: BelotView) {
         shown = 0; hand5 = null; dealOver = false
+        dealHangingBefore = if (v.phase != Phase.DEAL_OVER && v.phase != Phase.GAME_OVER) v.hanging else 0
+        dealHintFollowed = false; dealHintOverridden = false
+        dealThinkCs = 0; dealThinkCount = 0
         trickCards = emptyList(); trickSeats = emptyList(); collectTo = -1
         lastTrickCards = emptyList(); lastTrickSeats = emptyList(); lastTrickWinner = -1
         bubbles = emptyMap()
@@ -586,26 +651,47 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
         val g = game ?: return
         val v = view ?: return
         if (pendingHuman == null || forced || (asking != Phase.BID && asking != Phase.PLAY) || v.toMove != HUMAN) return
-        stats = statsStore.countHint()
+        val cached = turnHint
+        if (cached != null && turnHintPhase == asking) {
+            showHint(cached)
+            return
+        }
+        if (!turnHintCounted) {
+            turnHintCounted = true
+            stats = statsStore.countHint()
+        }
+        val requestPhase = asking
         val copy = g.copy()
         thinkingHint = true
         val before = message
         message = tr("Thinking about a hint…", "Мисля за подсказка…")
+        val waitMark = TimeSource.Monotonic.markNow()
+        turnHintWaitStart = waitMark
         scope.launch {
             val hint = withContext(worker.dispatcher) {
                 worker.lock.withLock { try { copy.hint(HUMAN, maxOf(level, 1), Random.nextLong()) } finally { copy.close() } }
+            }
+            if (turnHintWaitStart == waitMark) {
+                turnHintWaitMs += waitMark.elapsedNow().inWholeMilliseconds
+                turnHintWaitStart = null
             }
             thinkingHint = false
             if (game !== g || pendingHuman == null) return@launch
             message = before
             if (hint == null || hint.values.isEmpty()) return@launch
-            // a softmax at one game point: relative preference, not a probability of being right
-            val top = hint.values.values.max()
-            val w = hint.values.mapValues { exp((it.value - top) / TAU_POINTS) }
-            val total = w.values.sum()
-            hints = w.mapValues { (it.value / total * 100.0).toFloat() }
-            hintPick = hint.pick.takeIf { it in hint.values }
+            turnHint = hint
+            turnHintPhase = requestPhase
+            showHint(hint)
         }
+    }
+
+    private fun showHint(hint: Hint) {
+        // a softmax at one game point: relative preference, not a probability of being right
+        val top = hint.values.values.max()
+        val w = hint.values.mapValues { exp((it.value - top) / TAU_POINTS) }
+        val total = w.values.sum()
+        hints = w.mapValues { (it.value / total * 100.0).toFloat() }
+        hintPick = hint.pick.takeIf { it in hint.values }
     }
 
     // ---- reactions -----------------------------------------------------------------------
@@ -667,7 +753,16 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
         }
         if (r == null || recordedDeal == v.dealNo * 2 + (if (v.match) 1 else 0)) return
         recordedDeal = v.dealNo * 2 + (if (v.match) 1 else 0)
-        stats = statsStore.update { c -> recordDealStats(c, v, level) }
+        stats = statsStore.update { c ->
+            recordDealStats(
+                c, v, level,
+                hangingBefore = dealHangingBefore,
+                dealHintFollowed = dealHintFollowed,
+                dealHintOverridden = dealHintOverridden,
+                dealThinkCs = dealThinkCs,
+                dealThinkCount = dealThinkCount,
+            )
+        }
         buildDealRecord(v, level)?.let { rec -> recentDeals = recentDealsStore.append(rec) }
         if (v.contract > 0) {
             val us = r.points[0]; val them = r.points[1]
@@ -688,7 +783,9 @@ class BelotController(private val platform: BelotPlatform) : AutoCloseable {
             val finalUs = if (v.match) v.score[0] else r.points[0]
             val finalThem = if (v.match) v.score[1] else r.points[1]
             statsStore.recordResult(v.match, finalUs, finalThem)
-            stats = statsStore.update { c -> recordMatchLevelStats(c, v.match, finalUs, finalThem, level) }
+            stats = statsStore.update { c ->
+                recordMatchLevelStats(c, v.match, finalUs, finalThem, level, dealsInMatch = if (v.match) v.dealNo else 0)
+            }
             saves.clear(); savedGame = null
         } else persist()
     }

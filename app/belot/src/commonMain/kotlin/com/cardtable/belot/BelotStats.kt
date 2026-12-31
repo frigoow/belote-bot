@@ -8,6 +8,7 @@ import com.cardtable.platform.formatFixed
 import com.cardtable.platform.optArray
 import com.cardtable.platform.optBoolean
 import com.cardtable.platform.optInt
+import com.cardtable.platform.tr
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -103,7 +104,16 @@ class RecentDealsStore(private val storage: Storage, profileId: String) {
 }
 
 /** Updates all Belot lifetime counters for one finished deal [v] played at bot [level]. */
-fun recordDealStats(c: Counters, v: BelotView, level: Int) {
+fun recordDealStats(
+    c: Counters,
+    v: BelotView,
+    level: Int,
+    hangingBefore: Int = 0,
+    dealHintFollowed: Boolean = false,
+    dealHintOverridden: Boolean = false,
+    dealThinkCs: Int = 0,
+    dealThinkCount: Int = 0,
+) {
     if (v.contract == 0) {
         c.add("passed_deals")
         return
@@ -139,7 +149,20 @@ fun recordDealStats(c: Counters, v: BelotView, level: Int) {
         c.add("contracts_mine")
         if (us > 0) c.add("contracts_mine_made")
         if (inside) c.add("contracts_mine_inside")
+    } else if (ourContract) {
+        c.add("contracts_partner")
+        if (us > 0) c.add("contracts_partner_made")
+        if (inside) c.add("contracts_partner_inside")
     }
+
+    if (hangingBefore > 0) {
+        c.add("hanging_deals")
+        if (us > them) {
+            c.add("hanging_won")
+            c.add("hanging_points_won", hangingBefore)
+        }
+    }
+    if (rawUs >= 200) c.add("big_deals_200")
 
     if (r.capot) {
         if (us > them) c.add("capots_for") else if (them > us) c.add("capots_against")
@@ -184,25 +207,30 @@ fun recordDealStats(c: Counters, v: BelotView, level: Int) {
     }
 
     // Declarations & Belot breakdown
-    r.declared.filter { it.scored == 1 }.forEach { d ->
-        val pts = declarationValue(d.type)
-        if (teamOf(d.seat) == 0) {
-            c.add("declarations_team")
-            c.add("declaration_points_team", pts)
-            if (d.type == 1) c.add("belots_team")
-        } else if (d.type == 1) {
-            c.add("belots_them")
-        }
-        if (d.seat == HUMAN) {
-            c.add("declarations_mine")
-            c.add("declaration_points_mine", pts)
-            when (d.type) {
-                1 -> c.add("belots_mine")
-                2 -> c.add("tierces_mine")
-                3 -> c.add("quartes_mine")
-                in 4..7 -> c.add("quintes_mine")
-                in 8..10 -> c.add("carres_mine")
+    r.declared.forEach { d ->
+        if (d.scored == 1) {
+            val pts = declarationValue(d.type)
+            if (teamOf(d.seat) == 0) {
+                c.add("declarations_team")
+                c.add("declaration_points_team", pts)
+                if (d.type == 1) c.add("belots_team")
+            } else {
+                c.add("declaration_points_against", pts)
+                if (d.type == 1) c.add("belots_them")
             }
+            if (d.seat == HUMAN) {
+                c.add("declarations_mine")
+                c.add("declaration_points_mine", pts)
+                when (d.type) {
+                    1 -> c.add("belots_mine")
+                    2 -> c.add("tierces_mine")
+                    3 -> c.add("quartes_mine")
+                    in 4..7 -> c.add("quintes_mine")
+                    in 8..10 -> c.add("carres_mine")
+                }
+            }
+        } else if (d.seat == HUMAN && d.type >= 2) {
+            c.add("declarations_cancelled_mine")
         }
     }
 
@@ -218,9 +246,45 @@ fun recordDealStats(c: Counters, v: BelotView, level: Int) {
         1 -> c.add("last_tricks_them")
     }
 
-    // Personal bests
+    // Personal bests & hint deal outcomes
     c.max("best_deal_points", us)
     c.max("best_deal_raw", rawUs)
+    if (dealHintOverridden) {
+        c.add("hint_override_deals")
+        if (us > them) c.add("hint_override_deals_won")
+    } else if (dealHintFollowed) {
+        c.add("hint_followed_deals")
+        if (us > them) c.add("hint_followed_deals_won")
+    }
+
+    // Speed-accuracy tradeoff (fast < 2.5s/move vs deliberate >= 2.5s/move)
+    if (dealThinkCount > 0) {
+        val avgDealCs = dealThinkCs.toDouble() / dealThinkCount.toDouble()
+        if (avgDealCs < 250.0) {
+            c.add("deals_fast")
+            if (us > them) c.add("deals_fast_won")
+        } else {
+            c.add("deals_deliberate")
+            if (us > them) c.add("deals_deliberate_won")
+        }
+    }
+
+    // Psychological resilience (bounce-back after a loss vs momentum after a win)
+    when (c["last_deal_outcome"]) {
+        2 -> {
+            c.add("bounce_back_opps")
+            if (us > them) c.add("bounce_back_wins")
+        }
+        1 -> {
+            c.add("momentum_opps")
+            if (us > them) c.add("momentum_wins")
+        }
+    }
+    c.map["last_deal_outcome"] = when {
+        us > them -> 1
+        us < them -> 2
+        else -> 0
+    }
 }
 
 /** Builds a compact [DealRecord] for recent-deals history, or null for passed-out deals. */
@@ -251,12 +315,123 @@ fun buildDealRecord(v: BelotView, level: Int): DealRecord? {
     )
 }
 
-/** Updates per-difficulty match counters when a match to 151 concludes. */
-fun recordMatchLevelStats(c: Counters, match: Boolean, us: Int, them: Int, level: Int) {
+/** Updates per-difficulty and match-summary counters when a match to 151 concludes. */
+fun recordMatchLevelStats(c: Counters, match: Boolean, us: Int, them: Int, level: Int, dealsInMatch: Int = 0) {
     if (!match) return
     val lvl = level.coerceIn(0, BOT_LEVELS - 1)
     c.add("lvl_${lvl}_matches")
     if (us > them) c.add("lvl_${lvl}_matches_won")
+    c.add("match_pts_for", us)
+    c.add("match_pts_against", them)
+    if (dealsInMatch > 0) c.add("match_deals_total", dealsInMatch)
+    if (kotlin.math.abs(us - them) <= 15) {
+        c.add("close_matches")
+        if (us > them) c.add("close_matches_won")
+    }
+}
+
+/** Records a non-forced human decision in bidding or card play. */
+fun recordHumanDecision(c: Counters, phase: Phase) {
+    when (phase) {
+        Phase.BID -> c.add("human_decisions_bid")
+        Phase.PLAY -> c.add("human_decisions_play")
+        else -> Unit
+    }
+}
+
+/**
+ * Records whether the player followed or overrode an active [hint] on [phase],
+ * and tracks the expected game-point gap when overridden.
+ */
+fun recordHintDecision(c: Counters, phase: Phase, hint: Hint, chosenAction: Int) {
+    val normalized = if (chosenAction >= ACTION_PLAY_NO_BELOT) chosenAction - ACTION_PLAY_NO_BELOT else chosenAction
+    val followed = normalized == hint.pick
+    c.add("hints_resolved")
+    when (phase) {
+        Phase.BID -> c.add("hints_bid")
+        Phase.PLAY -> c.add("hints_play")
+        else -> Unit
+    }
+    if (followed) {
+        c.add("hints_followed")
+        when (phase) {
+            Phase.BID -> c.add("hints_bid_followed")
+            Phase.PLAY -> c.add("hints_play_followed")
+            else -> Unit
+        }
+    } else {
+        c.add("hints_overridden")
+        when (phase) {
+            Phase.BID -> c.add("hints_bid_overridden")
+            Phase.PLAY -> c.add("hints_play_overridden")
+            else -> Unit
+        }
+        val pickVal = hint.values[hint.pick]
+        val chosenVal = hint.values[normalized]
+        if (pickVal != null && chosenVal != null) {
+            val gapTenths = kotlin.math.round((pickVal - chosenVal) * 10.0).toInt().coerceAtLeast(0)
+            c.add("hint_override_loss_tenths", gapTenths)
+            c.add("hint_override_loss_samples")
+            if (gapTenths <= 5) c.add("hints_override_close") else c.add("hints_override_bold")
+        }
+    }
+}
+
+/** Upper bound for a single turn's reaction/think time (longer turns are treated as AFK pauses). */
+const val MAX_THINK_MS = 60_000L
+
+/**
+ * Records reaction and decision timing for a human move in [phase].
+ * Forced single-card plays measure simple reflex time separately from multi-option decisions
+ * so choice load (Hick's law) and early-vs-endgame pace stay unskewed.
+ */
+fun recordThinkTime(
+    c: Counters,
+    phase: Phase,
+    legalCount: Int,
+    trickIndex: Int,
+    elapsedMs: Long,
+) {
+    if (elapsedMs < 0L || elapsedMs > MAX_THINK_MS) return
+    val cs = ((elapsedMs + 5L) / 10L).toInt()
+    if (phase == Phase.PLAY && legalCount == 1) {
+        c.add("think_forced_cs", cs)
+        c.add("think_forced_count")
+        return
+    }
+    if (legalCount <= 1 || (phase != Phase.BID && phase != Phase.PLAY)) return
+
+    c.add("think_total_cs", cs)
+    c.add("think_total_count")
+    c.max("think_longest_cs", cs)
+
+    when {
+        elapsedMs < 1_500L -> c.add("think_fast")
+        elapsedMs <= 4_000L -> c.add("think_medium")
+        else -> c.add("think_deep")
+    }
+
+    if (phase == Phase.BID) {
+        c.add("think_bid_cs", cs)
+        c.add("think_bid_count")
+    } else {
+        c.add("think_play_cs", cs)
+        c.add("think_play_count")
+        if (legalCount <= 3) {
+            c.add("think_simple_cs", cs)
+            c.add("think_simple_count")
+        } else {
+            c.add("think_complex_cs", cs)
+            c.add("think_complex_count")
+        }
+        if (trickIndex < 4) {
+            c.add("think_early_cs", cs)
+            c.add("think_early_count")
+        } else {
+            c.add("think_late_cs", cs)
+            c.add("think_late_count")
+        }
+    }
 }
 
 fun Stats.winRatio(won: String, of: String): Float {
@@ -275,4 +450,53 @@ fun Stats.netAvg(forKey: String, againstKey: String, of: String): String {
 fun Stats.ratioText(num: String, den: String, decimals: Int = 1): String {
     val d = get(den)
     return if (d <= 0) "–" else formatFixed(get(num).toDouble() / d.toDouble(), decimals)
+}
+
+fun Stats.partnerTricks(): Int = (get("tricks_us") - get("tricks_mine")).coerceAtLeast(0)
+
+fun Stats.shareRate(part: Int, total: Int): String =
+    if (total <= 0) "–" else "${formatFixed(part * 100.0 / total.toDouble(), 0)}%"
+
+fun Stats.hintOverrideAvgLoss(): String {
+    val n = get("hint_override_loss_samples")
+    return if (n <= 0) "–" else formatFixed(get("hint_override_loss_tenths") / (10.0 * n), 1)
+}
+
+fun Stats.hintsDecisionRate(): String {
+    val total = get("human_decisions_bid") + get("human_decisions_play")
+    return if (total <= 0) "–" else shareRate(get("hints_resolved"), total)
+}
+
+fun Stats.avgSecRaw(csKey: String, countKey: String): Double? {
+    val n = get(countKey)
+    return if (n <= 0) null else get(csKey) / (100.0 * n)
+}
+
+fun Stats.avgSeconds(csKey: String, countKey: String): String {
+    val sec = avgSecRaw(csKey, countKey) ?: return "–"
+    return "${formatFixed(sec, 1)}${tr("s", " с")}"
+}
+
+fun Stats.secDelta(fromCs: String, fromCount: String, toCs: String, toCount: String): String {
+    val a = avgSecRaw(fromCs, fromCount) ?: return "–"
+    val b = avgSecRaw(toCs, toCount) ?: return "–"
+    val d = b - a
+    val formatted = formatFixed(d, 1)
+    val sign = if (d > 0.049) "+" else ""
+    return "$sign$formatted${tr("s", " с")}"
+}
+
+fun Stats.longestThink(): String {
+    val cs = get("think_longest_cs")
+    return if (cs <= 0) "–" else "${formatFixed(cs / 100.0, 1)}${tr("s", " с")}"
+}
+
+fun Stats.paceStyle(): String? {
+    if (get("think_total_count") < 5) return null
+    val avg = avgSecRaw("think_total_cs", "think_total_count") ?: return null
+    return when {
+        avg < 1.8 -> tr("Quick Instinct", "Бърз инстинкт")
+        avg <= 3.5 -> tr("Balanced Rhythm", "Балансиран ритъм")
+        else -> tr("Deep Analyst", "Дълбок анализ")
+    }
 }

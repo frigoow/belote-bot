@@ -21,8 +21,8 @@ android {
         applicationId = "com.cardtable.belot"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
-        versionName = "1.1.1"
+        versionCode = 10
+        versionName = "1.2.0"
         val abis = (providers.gradleProperty("belot.abi").orNull ?: "arm64-v8a")
             .split(",").map { it.trim() }.filter { it.isNotEmpty() }
         ndk { abiFilters += abis }

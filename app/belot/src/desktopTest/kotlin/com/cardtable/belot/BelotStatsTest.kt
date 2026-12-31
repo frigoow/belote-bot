@@ -261,4 +261,160 @@ class BelotStatsTest {
         assertEquals("+5,0", updated.netAvg("score_for", "score_against", "hands"))
         assertEquals("–", Stats(emptyMap(), emptyList()).netAvg("score_for", "score_against", "hands"))
     }
+
+    @Test
+    fun hintTrackingAndOverrideMetrics() {
+        val m = mutableMapOf<String, Int>()
+        val c = Counters(m)
+        repeat(4) { recordHumanDecision(c, Phase.BID) }
+        repeat(6) { recordHumanDecision(c, Phase.PLAY) }
+
+        val bidHint = Hint(mapOf(ACTION_BID + 3 to 18.0, ACTION_BID to 12.0), pick = ACTION_BID + 3)
+        c.add("hints_used", 4)
+        recordHintDecision(c, Phase.BID, bidHint, ACTION_BID + 3) // follow
+        recordHintDecision(c, Phase.BID, bidHint, ACTION_BID)     // bold override (-6.0 pts)
+
+        val playHint = Hint(mapOf(21 to 14.5, 5 to 14.0), pick = 21)
+        recordHintDecision(c, Phase.PLAY, playHint, ACTION_PLAY_NO_BELOT + 21) // follow w/o Belot
+        recordHintDecision(c, Phase.PLAY, playHint, 5)                         // close override (-0.5 pts)
+
+        assertEquals(4, c["human_decisions_bid"])
+        assertEquals(6, c["human_decisions_play"])
+        assertEquals(4, c["hints_resolved"])
+        assertEquals(2, c["hints_followed"])
+        assertEquals(2, c["hints_overridden"])
+        assertEquals(2, c["hints_bid"])
+        assertEquals(1, c["hints_bid_followed"])
+        assertEquals(1, c["hints_bid_overridden"])
+        assertEquals(2, c["hints_play"])
+        assertEquals(1, c["hints_play_followed"])
+        assertEquals(1, c["hints_play_overridden"])
+        assertEquals(65, c["hint_override_loss_tenths"])
+        assertEquals(2, c["hint_override_loss_samples"])
+        assertEquals(1, c["hints_override_close"])
+        assertEquals(1, c["hints_override_bold"])
+
+        Lang.code = "en"
+        val stats = Stats(m, emptyList())
+        assertEquals("40%", stats.hintsDecisionRate())
+        assertEquals("3.3", stats.hintOverrideAvgLoss())
+    }
+
+    @Test
+    fun partnerContractsHangingPotsBigDealsAndMatchAverages() {
+        val m = mutableMapOf<String, Int>()
+        val c = Counters(m)
+        val v = sampleView(
+            contract = 3,
+            contractSeat = 2, // partner
+            us = 28,
+            them = 0,
+            rawUs = 210,
+            rawThem = 32,
+            declared = listOf(
+                Declaration(HUMAN, type = 2, scored = 0, cards = listOf(0, 1, 2)), // cancelled
+                Declaration(1, type = 2, scored = 1, cards = listOf(8, 9, 10)),    // opp 20 pts
+            ),
+        )
+        recordDealStats(
+            c, v, level = 2,
+            hangingBefore = 12,
+            dealHintFollowed = true,
+            dealHintOverridden = true,
+        )
+        val vFollow = sampleView(contract = 4, contractSeat = 2, us = 16, them = 6, rawUs = 120, rawThem = 42)
+        recordDealStats(
+            c, vFollow, level = 2,
+            dealHintFollowed = true,
+            dealHintOverridden = false,
+        )
+        recordMatchLevelStats(c, match = true, us = 158, them = 148, level = 2, dealsInMatch = 7)
+
+        assertEquals(2, c["contracts_partner"])
+        assertEquals(2, c["contracts_partner_made"])
+        assertEquals(1, c["hanging_deals"])
+        assertEquals(1, c["hanging_won"])
+        assertEquals(12, c["hanging_points_won"])
+        assertEquals(1, c["big_deals_200"])
+        assertEquals(1, c["declarations_cancelled_mine"])
+        assertEquals(20, c["declaration_points_against"])
+        assertEquals(1, c["hint_followed_deals"])
+        assertEquals(1, c["hint_followed_deals_won"])
+        assertEquals(1, c["hint_override_deals"])
+        assertEquals(1, c["hint_override_deals_won"])
+        assertEquals(158, c["match_pts_for"])
+        assertEquals(148, c["match_pts_against"])
+        assertEquals(7, c["match_deals_total"])
+        assertEquals(1, c["close_matches"])
+        assertEquals(1, c["close_matches_won"])
+
+        val stats = Stats(m, emptyList())
+        assertEquals(6, stats.partnerTricks())
+        Lang.code = "en"
+        assertEquals("63%", stats.shareRate(5, 8))
+    }
+
+    @Test
+    fun cognitiveTimingSpeedAccuracyAndResilience() {
+        val m = mutableMapOf<String, Int>()
+        val c = Counters(m)
+
+        // Forced single-card play measures reflex separately from choice decisions
+        recordThinkTime(c, Phase.PLAY, legalCount = 1, trickIndex = 7, elapsedMs = 820L)
+        // AFK pause (> 60s) is ignored
+        recordThinkTime(c, Phase.PLAY, legalCount = 4, trickIndex = 1, elapsedMs = 95_000L)
+
+        // Non-forced bid & play decisions across tempo buckets, choice load, and early/endgame
+        recordThinkTime(c, Phase.BID, legalCount = 5, trickIndex = 0, elapsedMs = 3_200L)  // medium
+        recordThinkTime(c, Phase.PLAY, legalCount = 5, trickIndex = 1, elapsedMs = 4_500L) // deep, complex, early
+        recordThinkTime(c, Phase.PLAY, legalCount = 4, trickIndex = 2, elapsedMs = 2_500L) // medium, complex, early
+        recordThinkTime(c, Phase.PLAY, legalCount = 2, trickIndex = 5, elapsedMs = 1_200L) // fast, simple, late
+        recordThinkTime(c, Phase.PLAY, legalCount = 3, trickIndex = 6, elapsedMs = 1_100L) // fast, simple, late
+
+        assertEquals(1, c["think_forced_count"])
+        assertEquals(82, c["think_forced_cs"])
+        assertEquals(5, c["think_total_count"])
+        assertEquals(1250, c["think_total_cs"])
+        assertEquals(450, c["think_longest_cs"])
+        assertEquals(2, c["think_fast"])
+        assertEquals(2, c["think_medium"])
+        assertEquals(1, c["think_deep"])
+        assertEquals(1, c["think_bid_count"])
+        assertEquals(4, c["think_play_count"])
+        assertEquals(2, c["think_simple_count"])
+        assertEquals(2, c["think_complex_count"])
+        assertEquals(2, c["think_early_count"])
+        assertEquals(2, c["think_late_count"])
+
+        // Deal 1: Lost fast deal -> sets last_deal_outcome = 2
+        val lostDeal = sampleView(contract = 3, contractSeat = HUMAN, us = 0, them = 16, rawUs = 70, rawThem = 92)
+        recordDealStats(c, lostDeal, level = 2, dealThinkCs = 600, dealThinkCount = 3) // avg 2.0s -> fast
+        // Deal 2: Won deliberate deal after a loss -> bounce-back win!
+        val wonDeal = sampleView(contract = 4, contractSeat = 2, us = 18, them = 4, rawUs = 132, rawThem = 30)
+        recordDealStats(c, wonDeal, level = 2, dealThinkCs = 900, dealThinkCount = 3) // avg 3.0s -> deliberate
+        // Deal 3: Won fast deal after a win -> momentum win!
+        recordDealStats(c, wonDeal, level = 2, dealThinkCs = 450, dealThinkCount = 3) // avg 1.5s -> fast
+
+        assertEquals(2, c["deals_fast"])
+        assertEquals(1, c["deals_fast_won"])
+        assertEquals(1, c["deals_deliberate"])
+        assertEquals(1, c["deals_deliberate_won"])
+        assertEquals(1, c["bounce_back_opps"])
+        assertEquals(1, c["bounce_back_wins"])
+        assertEquals(1, c["momentum_opps"])
+        assertEquals(1, c["momentum_wins"])
+
+        Lang.code = "en"
+        val stats = Stats(m, emptyList())
+        assertEquals("2.5s", stats.avgSeconds("think_total_cs", "think_total_count"))
+        assertEquals("0.8s", stats.avgSeconds("think_forced_cs", "think_forced_count"))
+        assertEquals("4.5s", stats.longestThink())
+        assertEquals("Balanced Rhythm", stats.paceStyle())
+        assertEquals("+2.4s", stats.secDelta("think_simple_cs", "think_simple_count", "think_complex_cs", "think_complex_count"))
+        assertEquals("-2.4s", stats.secDelta("think_early_cs", "think_early_count", "think_late_cs", "think_late_count"))
+
+        Lang.code = "bg"
+        assertEquals("2,5 с", stats.avgSeconds("think_total_cs", "think_total_count"))
+        assertEquals("Балансиран ритъм", stats.paceStyle())
+    }
 }

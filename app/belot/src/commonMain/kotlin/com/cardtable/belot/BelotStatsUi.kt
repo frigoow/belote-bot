@@ -98,6 +98,24 @@ fun BelotStatsSummary(c: BelotController, open: () -> Unit) = Surface(
                 Spacer(Modifier.height(10.dp))
                 WinRateBar(s.winRatio("hands_won", "hands"), WinGreen, heightDp = 5)
             }
+            if (s["hints_resolved"] > 0) {
+                Spacer(Modifier.height(7.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("Hints followed:", "Следвани подсказки:"), color = InkDim, fontSize = 10.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "${s.rate("hints_followed", "hints_resolved")} (${s["hints_followed"]}/${s["hints_resolved"]})",
+                        color = WinGreen, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    if (s["hints_overridden"] > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            tr("${s["hints_overridden"]} overridden", "${s["hints_overridden"]} отклонени"),
+                            color = LossCoral, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
             val form = recentFormOutcomes(s, c.recentDeals, limit = 8)
             if (form.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
@@ -171,11 +189,13 @@ fun BelotStatsScreen(c: BelotController, back: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             OverviewCard(s, deals)
+                            CognitiveCard(s)
                             ContractBreakdownCard(s)
                             BiddingDefenseCard(s)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             MarginChartCard(s, deals)
+                            HintsCard(s)
                             BotStrengthCard(s)
                             DeclarationsTricksCard(s)
                         }
@@ -185,6 +205,8 @@ fun BelotStatsScreen(c: BelotController, back: () -> Unit) {
             } else {
                 Column(Modifier.widthIn(max = maxContentW).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OverviewCard(s, deals)
+                    CognitiveCard(s)
+                    HintsCard(s)
                     MarginChartCard(s, deals)
                     ContractBreakdownCard(s)
                     BotStrengthCard(s)
@@ -256,6 +278,27 @@ private fun OverviewCard(s: Stats, deals: List<DealRecord>) = StatsCard(tr("Over
         KpiPill(tr("Net / deal", "Разлика"), net, netColor)
         KpiPill(tr("Streak", "Серия"), "${s["hand_streak"]} (${s["best_hand_streak"]})", GoldBright)
         KpiPill(tr("Hints / deal", "Подсказки"), s.ratioText("hints_used", "hands"), Ink)
+    }
+    if (s["hands"] > 0 || s["matches"] > 0) {
+        Spacer(Modifier.height(8.dp))
+        if (s["hands"] > 0) {
+            StatLine(
+                tr("Raw pts / deal (for – against)", "Сурови точки / разд."),
+                "${s.avg("points_for", "hands")} – ${s.avg("points_against", "hands")}",
+            )
+        }
+        if (s["matches"] > 0) {
+            StatLine(
+                tr("Avg match score · deals / match", "Ср. игра · разд. / игра"),
+                "${s.avg("match_pts_for", "matches")}–${s.avg("match_pts_against", "matches")}",
+                s.avg("match_deals_total", "matches"),
+            )
+            StatLine(
+                tr("Close matches (≤15 pts) won", "Оспорвани игри (≤15 т.)"),
+                "${s["close_matches_won"]} / ${s["close_matches"]}",
+                s.rate("close_matches_won", "close_matches"),
+            )
+        }
     }
     val form = recentFormOutcomes(s, deals, limit = 10)
     if (form.isNotEmpty()) {
@@ -426,7 +469,7 @@ private fun ContractBreakdownCard(s: Stats) = StatsCard(tr("By Contract Type", "
             Column(Modifier.padding(vertical = 4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(label, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text("$total", color = InkDim, fontSize = 12.sp)
+                    Text("$total (${s.shareRate(total, s["hands"])})", color = InkDim, fontSize = 11.5.sp)
                     Spacer(Modifier.width(8.dp))
                     Text("$avgFor–$avgAg", color = InkDim, fontSize = 11.sp)
                     Spacer(Modifier.width(8.dp))
@@ -458,6 +501,198 @@ private fun ContractBreakdownCard(s: Stats) = StatsCard(tr("By Contract Type", "
             }
         }
     }
+}
+
+@Composable
+private fun CognitiveCard(s: Stats) = StatsCard(tr("Cognitive & Pace", "Когнитивни и темпо")) {
+    val totalChoices = s["think_total_count"]
+    val forcedCount = s["think_forced_count"]
+    val bounceOpps = s["bounce_back_opps"]
+    val momentumOpps = s["momentum_opps"]
+    if (totalChoices == 0 && forcedCount == 0 && bounceOpps == 0 && momentumOpps == 0) {
+        Text(
+            tr(
+                "Play a few turns to measure reaction speed, decision load, endgame pace, and resilience.",
+                "Изиграйте няколко хода, за да измерите скоростта на реакция, когнитивното натоварване, темпото и устойчивостта.",
+            ),
+            color = InkDim, fontSize = 12.sp,
+        )
+        return@StatsCard
+    }
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        KpiPill(tr("Avg decision", "Ср. решение"), s.avgSeconds("think_total_cs", "think_total_count"), GoldBright)
+        KpiPill(tr("Reflex (1 card)", "Рефлекс (1 к.)"), s.avgSeconds("think_forced_cs", "think_forced_count"), WinGreen)
+        KpiPill(tr("Bidding", "Обявяване"), s.avgSeconds("think_bid_cs", "think_bid_count"), Color(0xFF7FD3C8))
+        KpiPill(tr("Card play", "Игра"), s.avgSeconds("think_play_cs", "think_play_count"), Ink)
+    }
+
+    val fast = s["think_fast"]
+    val med = s["think_medium"]
+    val deep = s["think_deep"]
+    val tempoTotal = fast + med + deep
+    if (tempoTotal > 0) {
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("Decision tempo", "Темпо на решенията"), color = Ink, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+            s.paceStyle()?.let { style ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Gold.copy(alpha = .16f),
+                    border = BorderStroke(1.dp, Gold.copy(alpha = .38f)),
+                ) {
+                    Text(
+                        style,
+                        color = GoldBright,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(
+            Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = .10f)),
+        ) {
+            if (fast > 0) Box(Modifier.weight(fast.toFloat()).fillMaxHeight().background(WinGreen))
+            if (med > 0) Box(Modifier.weight(med.toFloat()).fillMaxHeight().background(GoldBright))
+            if (deep > 0) Box(Modifier.weight(deep.toFloat()).fillMaxHeight().background(Color(0xFF9DB4FF)))
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            tr(
+                "Snap <1.5s ${s.shareRate(fast, tempoTotal)} · Steady ${s.shareRate(med, tempoTotal)} · Deep >4s ${s.shareRate(deep, tempoTotal)}",
+                "Бързи <1,5 с ${s.shareRate(fast, tempoTotal)} · Средни ${s.shareRate(med, tempoTotal)} · Дълги >4 с ${s.shareRate(deep, tempoTotal)}",
+            ),
+            color = InkDim, fontSize = 10.sp,
+        )
+    }
+
+    Spacer(Modifier.height(6.dp))
+    if (s["think_simple_count"] > 0 || s["think_complex_count"] > 0) {
+        StatLine(
+            tr("Choice load (2–3 → 4+ cards)", "Избор (2–3 → 4+ карти)"),
+            "${s.avgSeconds("think_simple_cs", "think_simple_count")} → ${s.avgSeconds("think_complex_cs", "think_complex_count")}",
+            s.secDelta("think_simple_cs", "think_simple_count", "think_complex_cs", "think_complex_count"),
+        )
+    }
+    if (s["think_early_count"] > 0 || s["think_late_count"] > 0) {
+        StatLine(
+            tr("Early (1–4) → Endgame (5–8)", "Начало (1–4) → Ендшпил (5–8)"),
+            "${s.avgSeconds("think_early_cs", "think_early_count")} → ${s.avgSeconds("think_late_cs", "think_late_count")}",
+            s.secDelta("think_early_cs", "think_early_count", "think_late_cs", "think_late_count"),
+        )
+    }
+    if (s["deals_fast"] > 0 || s["deals_deliberate"] > 0) {
+        StatLine(
+            tr("Fast deals (<2.5s) won", "Бързи раздавки (<2,5 с)"),
+            "${s["deals_fast_won"]} / ${s["deals_fast"]}",
+            s.rate("deals_fast_won", "deals_fast"),
+        )
+        StatLine(
+            tr("Deliberate deals (≥2.5s) won", "Обмислени раздавки (≥2,5 с)"),
+            "${s["deals_deliberate_won"]} / ${s["deals_deliberate"]}",
+            s.rate("deals_deliberate_won", "deals_deliberate"),
+        )
+    }
+    if (bounceOpps > 0 || momentumOpps > 0) {
+        StatLine(
+            tr("Bounce-back after a loss", "Връщане след загуба"),
+            "${s["bounce_back_wins"]} / $bounceOpps",
+            s.rate("bounce_back_wins", "bounce_back_opps"),
+        )
+        StatLine(
+            tr("Momentum after a win", "Инерция след победа"),
+            "${s["momentum_wins"]} / $momentumOpps",
+            s.rate("momentum_wins", "momentum_opps"),
+        )
+    }
+    if (s["think_longest_cs"] > 0) {
+        StatLine(tr("Longest deep think", "Най-дълго обмисляне"), s.longestThink())
+    }
+}
+
+@Composable
+private fun HintsCard(s: Stats) = StatsCard(tr("Hint Usage & Overrides", "Подсказки и отклонения")) {
+    val requested = s["hints_used"]
+    val resolved = s["hints_resolved"]
+    if (requested == 0 && resolved == 0) {
+        Text(
+            tr(
+                "Tap Hint during bidding or play to track how often you follow or override suggestions.",
+                "Натиснете „Подсказка“ при обявяване или игра, за да следите колко често я следвате или отклонявате.",
+            ),
+            color = InkDim, fontSize = 12.sp,
+        )
+        return@StatsCard
+    }
+
+    val followed = s["hints_followed"]
+    val overridden = s["hints_overridden"]
+    if (resolved > 0) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                tr("Followed $followed (${s.rate("hints_followed", "hints_resolved")})", "Следвани $followed (${s.rate("hints_followed", "hints_resolved")})"),
+                color = WinGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+            )
+            Text(
+                tr("Overridden $overridden (${s.rate("hints_overridden", "hints_resolved")})", "Отклонени $overridden (${s.rate("hints_overridden", "hints_resolved")})"),
+                color = LossCoral, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(
+            Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = .10f)),
+        ) {
+            if (followed > 0) Box(Modifier.weight(followed.toFloat()).fillMaxHeight().background(WinGreen))
+            if (overridden > 0) Box(Modifier.weight(overridden.toFloat()).fillMaxHeight().background(LossCoral))
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+
+    BarStatRow(
+        label = tr("Bidding hints followed", "Подсказки при обявяване"),
+        detail = "${s["hints_bid_followed"]} / ${s["hints_bid"]} (${s["hints_bid_overridden"]} " + tr("ovr.", "откл.") + ")",
+        extra = s.rate("hints_bid_followed", "hints_bid"),
+        ratio = s.winRatio("hints_bid_followed", "hints_bid"),
+        color = GoldBright,
+    )
+    BarStatRow(
+        label = tr("Play hints followed", "Подсказки при игра"),
+        detail = "${s["hints_play_followed"]} / ${s["hints_play"]} (${s["hints_play_overridden"]} " + tr("ovr.", "откл.") + ")",
+        extra = s.rate("hints_play_followed", "hints_play"),
+        ratio = s.winRatio("hints_play_followed", "hints_play"),
+        color = Color(0xFF7FD3C8),
+    )
+    Spacer(Modifier.height(4.dp))
+    val totalDecisions = s["human_decisions_bid"] + s["human_decisions_play"]
+    StatLine(
+        tr("Hint use rate (non-forced turns)", "Честота на подсказки (избори)"),
+        if (totalDecisions > 0) "$requested / $totalDecisions" else "$requested",
+        s.hintsDecisionRate(),
+    )
+    if (overridden > 0 || s["hint_override_loss_samples"] > 0) {
+        val avgLoss = s.hintOverrideAvgLoss()
+        StatLine(
+            tr("Avg cost on overrides", "Ср. цена при отклонение"),
+            if (avgLoss == "–") "–" else "-$avgLoss " + tr("pts / ovr.", "т. / откл."),
+        )
+        StatLine(
+            tr("  …close (≤0.5 pt) / clear (>0.5 pt)", "  …близки (≤0,5 т.) / ясни (>0,5 т.)"),
+            "${s["hints_override_close"]} / ${s["hints_override_bold"]}",
+        )
+    }
+    StatLine(
+        tr("Deals won when overriding hint", "Спеч. разд. при отклонение"),
+        "${s["hint_override_deals_won"]} / ${s["hint_override_deals"]}",
+        s.rate("hint_override_deals_won", "hint_override_deals"),
+    )
+    StatLine(
+        tr("Deals won when following hint", "Спеч. разд. при следване"),
+        "${s["hint_followed_deals_won"]} / ${s["hint_followed_deals"]}",
+        s.rate("hint_followed_deals_won", "hint_followed_deals"),
+    )
 }
 
 @Composable
@@ -507,6 +742,13 @@ private fun BiddingDefenseCard(s: Stats) = StatsCard(tr("Bidding, Defense & Doub
         color = GoldBright,
     )
     BarStatRow(
+        label = tr("Partner's contracts made", "Игри на партньора"),
+        detail = "${s["contracts_partner_made"]} / ${s["contracts_partner"]}",
+        extra = s.rate("contracts_partner_made", "contracts_partner"),
+        ratio = s.winRatio("contracts_partner_made", "contracts_partner"),
+        color = Color(0xFF9DB4FF),
+    )
+    BarStatRow(
         label = tr("Opponents' contracts set", "Вкарани игри на противниците"),
         detail = "${s["contracts_them_set"]} / ${s["contracts_them"]}",
         extra = s.rate("contracts_them_set", "contracts_them"),
@@ -515,11 +757,17 @@ private fun BiddingDefenseCard(s: Stats) = StatsCard(tr("Bidding, Defense & Doub
     )
     Spacer(Modifier.height(4.dp))
     StatLine(tr("Your team inside / tied", "Вътре / висящи (наш отбор)"), "${s["contracts_us_inside"]} / ${s["contracts_us_tied"]}")
+    StatLine(
+        tr("Hanging pots won", "Спечелени висящи"),
+        "${s["hanging_won"]} / ${s["hanging_deals"]}",
+        if (s["hanging_points_won"] > 0) "+${s["hanging_points_won"]} " + tr("pts", "т.") else s.rate("hanging_won", "hanging_deals"),
+    )
     StatLine(tr("Doubled deals won (×2 / ×4)", "Спечелени с контра (×2 / ×4)"), "${s["doubled_won"]} / ${s["doubled_hands"]}", s.rate("doubled_won", "doubled_hands"))
     if (s["redoubled_hands"] > 0) {
         StatLine(tr("  …redoubled (×4) won", "  …с реконтра (×4)"), "${s["redoubled_won"]} / ${s["redoubled_hands"]}", s.rate("redoubled_won", "redoubled_hands"))
     }
     StatLine(tr("Your Kontra / Rekontra calls won", "Ваши контри / реконтри"), "${s["my_doubles_won"]} / ${s["my_doubles"]}", s.rate("my_doubles_won", "my_doubles"))
+    StatLine(tr("200+ raw-point deals", "Раздавки с 200+ точки"), "${s["big_deals_200"]}")
     StatLine(tr("Passed-out deals", "Пасирани раздавки"), "${s["passed_deals"]}")
 }
 
@@ -548,17 +796,44 @@ private fun DeclarationsTricksCard(s: Stats) = StatsCard(tr("Declarations, Trick
     }
     Spacer(Modifier.height(6.dp))
     StatLine(tr("Your declaration points", "Ваши точки от обявявания"), "${s["declarations_mine"]}", "${s["declaration_points_mine"]} " + tr("pts", "т."))
+    StatLine(
+        tr("Opp. decl. pts · Cancelled yours", "Точки прот. · Отменени ваши"),
+        "${s["declaration_points_against"]} " + tr("pts", "т."),
+        "${s["declarations_cancelled_mine"]}",
+    )
     StatLine(tr("Team Belots – Opponents", "Отборни белоти – Противници"), "${s["belots_team"]} – ${s["belots_them"]}")
-    val totalTricks = s["tricks_us"] + s["tricks_them"]
+    val myTricks = s["tricks_mine"]
+    val partnerTricks = s.partnerTricks()
+    val oppTricks = s["tricks_them"]
+    val totalTricks = s["tricks_us"] + oppTricks
     val tricksRatio = if (totalTricks > 0) s["tricks_us"].toFloat() / totalTricks.toFloat() else 0f
     val tricksPct = if (totalTricks > 0) "${formatFixed(tricksRatio * 100.0, 0)}%" else "–"
-    BarStatRow(
-        label = tr("Tricks won (team)", "Взети ръце (отбор)"),
-        detail = "${s["tricks_us"]} / $totalTricks",
-        extra = tricksPct,
-        ratio = tricksRatio,
-        color = GoldBright,
-    )
+    Column(Modifier.padding(vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("Trick share (You / Partner / Opp)", "Ръце (Вие / Партньор / Прот.)"), color = Ink, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+            Text("${s["tricks_us"]} / $totalTricks", color = InkDim, fontSize = 11.5.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(tricksPct, color = GoldBright, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.widthIn(min = 38.dp), textAlign = TextAlign.End)
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = .10f)),
+        ) {
+            if (myTricks > 0) Box(Modifier.weight(myTricks.toFloat()).fillMaxHeight().background(GoldBright))
+            if (partnerTricks > 0) Box(Modifier.weight(partnerTricks.toFloat()).fillMaxHeight().background(Color(0xFF7FD3C8)))
+            if (oppTricks > 0) Box(Modifier.weight(oppTricks.toFloat()).fillMaxHeight().background(LossCoral.copy(alpha = .78f)))
+        }
+        if (totalTricks > 0) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                tr(
+                    "You $myTricks (${s.shareRate(myTricks, totalTricks)}) · Partner $partnerTricks (${s.shareRate(partnerTricks, totalTricks)}) · Opp $oppTricks (${s.shareRate(oppTricks, totalTricks)})",
+                    "Вие $myTricks (${s.shareRate(myTricks, totalTricks)}) · Парт. $partnerTricks (${s.shareRate(partnerTricks, totalTricks)}) · Прот. $oppTricks (${s.shareRate(oppTricks, totalTricks)})",
+                ),
+                color = InkDim, fontSize = 10.sp,
+            )
+        }
+    }
     val lastTotal = s["last_tricks_us"] + s["last_tricks_them"]
     val lastRatio = if (lastTotal > 0) s["last_tricks_us"].toFloat() / lastTotal.toFloat() else 0f
     val lastPct = if (lastTotal > 0) "${formatFixed(lastRatio * 100.0, 0)}%" else "–"
