@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 SRC="${CHECKPOINTS:-../checkpoints}"   # or another checkout's: CHECKPOINTS=/path/to/checkpoints
 DEST=belot-app/src/main/assets/models
-BID="${BID:-bg_models_bid_unmasked_dbl}"; SUIT="${SUIT:-bg_models_suit_sp}"; NT="${NT:-bg_models_nt_20m}"; AT="${AT:-bg_models_at_20m}"
+BID="${BID:-bg_models_bid_human}"; SUIT="${SUIT:-bg_models_suit_sp}"; NT="${NT:-bg_models_nt_20m}"; AT="${AT:-bg_models_at_20m}"
 mkdir -p "$DEST"
 copy() { cp "$SRC/$1" "$DEST/$2"; echo "  $2 <- $1"; }
 copy "$BID/bg_bid.bin" belot_bid.bin
